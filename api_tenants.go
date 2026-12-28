@@ -1132,7 +1132,7 @@ func (r ApiListTenantDNSZonesRequest) Limit(limit int64) ApiListTenantDNSZonesRe
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListTenantDNSZonesRequest) Cursor(cursor string) ApiListTenantDNSZonesRequest {
 	r.cursor = &cursor
 	return r
@@ -1338,7 +1338,7 @@ func (r ApiListTenantsRequest) Limit(limit int64) ApiListTenantsRequest {
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListTenantsRequest) Cursor(cursor string) ApiListTenantsRequest {
 	r.cursor = &cursor
 	return r

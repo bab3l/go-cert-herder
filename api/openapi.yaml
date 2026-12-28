@@ -1041,6 +1041,13 @@ paths:
 
         certificates.
 
+
+        If the server stops while the CA signs, repeating the request with its `Idempotency-Key` gives 409 `in_progress` for
+
+        up to 30 minutes (`CERT_HERDER_RENEWAL_STALE_AFTER`), and then has a new certificate signed. The CA may have signed one
+
+        before that is not stored here.
+
         '
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -2686,6 +2693,31 @@ paths:
       schema:
         type: string
         format: uuid
+    get:
+      tags:
+      - Credentials
+      summary: Get an API key, without its secret part
+      operationId: getCredential
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
     delete:
       tags:
       - Credentials
@@ -3072,7 +3104,7 @@ components:
     Cursor:
       name: cursor
       in: query
-      description: Where the page starts, from the `Link` header of the one before. Without `limit`, a page has 100 objects
+      description: Where the page starts, from the `Link` header of the one before, in the same list. Without `limit`, a page has 100 objects
       schema:
         type: string
     Name:
@@ -4952,6 +4984,7 @@ components:
       type: object
       required:
       - id
+      - issuer_id
       - state
       - client_only
       - certificates_issued
@@ -4961,6 +4994,10 @@ components:
         id:
           type: string
           format: uuid
+        issuer_id:
+          type: string
+          format: uuid
+          description: The issuer that this CA belongs to
         state:
           $ref: '#/components/schemas/AuthorityState'
         subject:

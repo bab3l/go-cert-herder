@@ -619,7 +619,7 @@ func (r ApiListConsumersRequest) Limit(limit int64) ApiListConsumersRequest {
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListConsumersRequest) Cursor(cursor string) ApiListConsumersRequest {
 	r.cursor = &cursor
 	return r

@@ -25,7 +25,11 @@ func TestCheckServer(t *testing.T) {
 			}
 			answer(w, test.status, test.body)
 		})
-		err := c.CheckServer(t.Context())
+		version, err := c.CheckServer(t.Context())
+		// A server that answered with a version has it returned, also if unsupported.
+		if (version != nil) != (test.status == 200) {
+			t.Errorf("%s: version %v", name, version)
+		}
 		if (err != nil) != test.fails || errors.Is(err, ErrUnsupportedServer) != test.unsupported {
 			t.Errorf("%s: %v", name, err)
 		}

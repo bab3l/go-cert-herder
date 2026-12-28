@@ -213,7 +213,7 @@ func (r ApiListCertificateJobsRequest) Limit(limit int64) ApiListCertificateJobs
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListCertificateJobsRequest) Cursor(cursor string) ApiListCertificateJobsRequest {
 	r.cursor = &cursor
 	return r

@@ -20,7 +20,9 @@ var _ MappedNullable = &Authority{}
 
 // Authority struct for Authority
 type Authority struct {
-	Id                string         `json:"id"`
+	Id string `json:"id"`
+	// The issuer that this CA belongs to
+	IssuerId          string         `json:"issuer_id"`
 	State             AuthorityState `json:"state"`
 	Subject           *string        `json:"subject,omitempty"`
 	Issuer            *string        `json:"issuer,omitempty"`
@@ -55,9 +57,10 @@ type _Authority Authority
 // This constructor will assign default values to properties that have it defined,
 // and makes sure properties required by API are set, but the set of arguments
 // will change when the set of required properties is changed
-func NewAuthority(id string, state AuthorityState, clientOnly bool, certificatesIssued int64, certificatesUnexpired int64, createdAt time.Time) *Authority {
+func NewAuthority(id string, issuerId string, state AuthorityState, clientOnly bool, certificatesIssued int64, certificatesUnexpired int64, createdAt time.Time) *Authority {
 	this := Authority{}
 	this.Id = id
+	this.IssuerId = issuerId
 	this.State = state
 	this.ClientOnly = clientOnly
 	this.CertificatesIssued = certificatesIssued
@@ -96,6 +99,30 @@ func (o *Authority) GetIdOk() (*string, bool) {
 // SetId sets field value
 func (o *Authority) SetId(v string) {
 	o.Id = v
+}
+
+// GetIssuerId returns the IssuerId field value
+func (o *Authority) GetIssuerId() string {
+	if o == nil {
+		var ret string
+		return ret
+	}
+
+	return o.IssuerId
+}
+
+// GetIssuerIdOk returns a tuple with the IssuerId field value
+// and a boolean to check if the value has been set.
+func (o *Authority) GetIssuerIdOk() (*string, bool) {
+	if o == nil {
+		return nil, false
+	}
+	return &o.IssuerId, true
+}
+
+// SetIssuerId sets field value
+func (o *Authority) SetIssuerId(v string) {
+	o.IssuerId = v
 }
 
 // GetState returns the State field value
@@ -773,6 +800,7 @@ func (o Authority) MarshalJSON() ([]byte, error) {
 func (o Authority) ToMap() (map[string]interface{}, error) {
 	toSerialize := map[string]interface{}{}
 	toSerialize["id"] = o.Id
+	toSerialize["issuer_id"] = o.IssuerId
 	toSerialize["state"] = o.State
 	if !IsNil(o.Subject) {
 		toSerialize["subject"] = o.Subject
@@ -843,6 +871,7 @@ func (o *Authority) UnmarshalJSON(data []byte) (err error) {
 	// that every required field exists as a key in the generic map.
 	requiredProperties := []string{
 		"id",
+		"issuer_id",
 		"state",
 		"client_only",
 		"certificates_issued",
@@ -878,6 +907,7 @@ func (o *Authority) UnmarshalJSON(data []byte) (err error) {
 
 	if err = json.Unmarshal(data, &additionalProperties); err == nil {
 		delete(additionalProperties, "id")
+		delete(additionalProperties, "issuer_id")
 		delete(additionalProperties, "state")
 		delete(additionalProperties, "subject")
 		delete(additionalProperties, "issuer")

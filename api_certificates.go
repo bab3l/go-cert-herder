@@ -2286,7 +2286,7 @@ func (r ApiListCertificateDeliveriesRequest) Limit(limit int64) ApiListCertifica
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListCertificateDeliveriesRequest) Cursor(cursor string) ApiListCertificateDeliveriesRequest {
 	r.cursor = &cursor
 	return r
@@ -2486,7 +2486,7 @@ func (r ApiListCertificateVersionsRequest) Limit(limit int64) ApiListCertificate
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListCertificateVersionsRequest) Cursor(cursor string) ApiListCertificateVersionsRequest {
 	r.cursor = &cursor
 	return r
@@ -2684,7 +2684,7 @@ func (r ApiListCertificatesRequest) Limit(limit int64) ApiListCertificatesReques
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListCertificatesRequest) Cursor(cursor string) ApiListCertificatesRequest {
 	r.cursor = &cursor
 	return r
@@ -3628,6 +3628,10 @@ Stores a version without a private key. Of the CSR only the public key is used: 
 the certificate and its profile. A key that is weaker than the profile's `key_type` is refused. Such a version is not
 renewed automatically. Consumers can do this for their own
 certificates.
+
+If the server stops while the CA signs, repeating the request with its `Idempotency-Key` gives 409 `in_progress` for
+up to 30 minutes (`CERT_HERDER_RENEWAL_STALE_AFTER`), and then has a new certificate signed. The CA may have signed one
+before that is not stored here.
 
 	@param ctx context.Context - for authentication, logging, cancellation, deadlines, tracing, etc. Passed from http.Request or context.Background().
 	@param id

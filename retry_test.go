@@ -178,3 +178,27 @@ func TestWaitForJobFails(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitForJobStopsAtTheFirstFailure(t *testing.T) {
+	queued := func(attempts, lastError string) step {
+		return step{status: 200, body: `{"id":"j","kind":"cert.issue","state":"queued","attempts":` + attempts +
+			`,"last_error":"` + lastError + `"}`}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		// Neither a job that was made to run again nor one that was only put
+		// back has failed.
+		c, s := scripted(t, queued("0", "old error"), queued("1", ""), job("running"), queued("1", "CA said no"), job("succeeded"))
+		got, err := c.WaitForJob(t.Context(), "j", StopAtFirstFailure())
+		var failed *JobFailedError
+		if !errors.As(err, &failed) || got.State != JOBSTATE_QUEUED || len(s.bodies) != 4 ||
+			!strings.Contains(err.Error(), "waits to be retried: CA said no") {
+			t.Error(got, err, len(s.bodies))
+		}
+
+		// Without the option the wait goes on.
+		c, _ = scripted(t, queued("1", "CA said no"), job("succeeded"))
+		if got, err := c.WaitForJob(t.Context(), "j"); err != nil || got.State != JOBSTATE_SUCCEEDED {
+			t.Error(got, err)
+		}
+	})
+}

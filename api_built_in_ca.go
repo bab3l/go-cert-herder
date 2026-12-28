@@ -1724,7 +1724,7 @@ func (r ApiListAuthoritiesRequest) Limit(limit int64) ApiListAuthoritiesRequest 
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListAuthoritiesRequest) Cursor(cursor string) ApiListAuthoritiesRequest {
 	r.cursor = &cursor
 	return r
@@ -1921,7 +1921,7 @@ func (r ApiListIssuedCertificatesRequest) Limit(limit int64) ApiListIssuedCertif
 	return r
 }
 
-// Where the page starts, from the &#x60;Link&#x60; header of the one before. Without &#x60;limit&#x60;, a page has 100 objects
+// Where the page starts, from the &#x60;Link&#x60; header of the one before, in the same list. Without &#x60;limit&#x60;, a page has 100 objects
 func (r ApiListIssuedCertificatesRequest) Cursor(cursor string) ApiListIssuedCertificatesRequest {
 	r.cursor = &cursor
 	return r

@@ -62,7 +62,8 @@ func main() {
 The client is made from the API of cert-herder 0.3.0 and works with 0.1.0 and
 0.2.0, which do not have what 0.3.0 added: they answer a list with everything,
 ignore its filters and the `Idempotency-Key`, and have no
-`GET /api/v1/version`. `client.CheckServer(ctx)` tells them apart.
+`GET /api/v1/version`. `client.CheckServer(ctx)` tells them apart and returns
+the version.
 
 Fields and enum values that a newer server adds are accepted. Unknown fields are
 in `AdditionalProperties`, and `IsValid()` tells whether an enum value is known.
@@ -84,7 +85,8 @@ _, _, err := client.CertificatesAPI.PatchCertificate(ctx, current.Id).Certificat
 Fields that `null` clears have `SetXNil`. Text fields are cleared with `""`.
 
 An issuer's `config` is one `IssuerConfig` for all types; its fields say which
-type they belong to. A `PATCH` replaces it as a whole.
+type they belong to. A `PATCH` changes it field by field: fields that are not
+sent keep their value.
 
 ## Errors
 
@@ -101,7 +103,11 @@ case err != nil: // "400 Bad Request invalid: ..."
 
 `GET`, `HEAD`, `DELETE` and requests with an `Idempotency-Key` are sent again
 after a connection error or a 429, 502, 503 or 504 (`WithRetries`). Other
-requests are sent once.
+requests are sent once. The HTTP client's timeout, two minutes by default,
+covers all attempts of a request and the waits between them.
+
+`WaitForJob` also waits while the server retries a failed job, which can take
+15 minutes or more; `StopAtFirstFailure()` returns at the first failed attempt.
 
 The API key is sent only to the server's host, and redirects are not followed.
 `WithDebug(true)` logs requests without credential headers and bodies. Printing

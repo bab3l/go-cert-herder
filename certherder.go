@@ -38,7 +38,9 @@ type options struct {
 }
 
 // WithHTTPClient sets the HTTP client, for example for its transport's TLS
-// settings. It is copied, not changed. Without it, requests time out after two
+// settings. It is copied, not changed. Its Timeout covers a request with all its
+// retries and the waits between them, not each attempt; 0 means no limit, so
+// that only the context ends a request. Without this option, the timeout is two
 // minutes.
 func WithHTTPClient(c *http.Client) Option {
 	return func(o *options) { o.httpClient = c }
@@ -52,7 +54,8 @@ func WithUserAgent(product string) Option {
 
 // WithRetries sets how often a request that is safe to repeat is sent again
 // after a connection error or a 429, 502, 503 or 504. The default is 3, and 0
-// turns retries off.
+// turns retries off. All attempts and waits share one timeout: that of the HTTP
+// client (see [WithHTTPClient]) and the context's deadline.
 func WithRetries(n int) Option {
 	return func(o *options) { o.retries = n }
 }

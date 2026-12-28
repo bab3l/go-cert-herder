@@ -22,23 +22,25 @@ func (c *Client) ServerVersion(ctx context.Context) (*ServerVersion, error) {
 	return version, err
 }
 
-// CheckServer returns nil if the server has what this client was made for: API
+// CheckServer returns the server's version, and a nil error if the server has what this client was made for: API
 // 1.x, which servers have from 0.3.0. For an older server or another major
 // version the error is [ErrUnsupportedServer]. Other errors, such as a rejected
-// key, are returned as they are.
+// key, are returned as they are. The version is nil if the server did not give
+// one, and is also returned with [ErrUnsupportedServer] for another major
+// version.
 //
 // The client also works with older servers, without paging, filters,
 // idempotency keys and supplied secrets.
-func (c *Client) CheckServer(ctx context.Context) error {
+func (c *Client) CheckServer(ctx context.Context) (*ServerVersion, error) {
 	version, err := c.ServerVersion(ctx)
 	if StatusCode(err) == http.StatusNotFound {
-		return fmt.Errorf("%w: no /api/v1/version, so it is older than 0.3.0 or the URL is wrong: %w", ErrUnsupportedServer, err)
+		return nil, fmt.Errorf("%w: no /api/v1/version, so it is older than 0.3.0 or the URL is wrong: %w", ErrUnsupportedServer, err)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if major, _, _ := strings.Cut(version.ApiVersion, "."); major != apiMajor {
-		return fmt.Errorf("%w: it has API %s, and this client needs %s.x", ErrUnsupportedServer, version.ApiVersion, apiMajor)
+		return version, fmt.Errorf("%w: it has API %s, and this client needs %s.x", ErrUnsupportedServer, version.ApiVersion, apiMajor)
 	}
-	return nil
+	return version, nil
 }
