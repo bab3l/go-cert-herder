@@ -1,0 +1,5578 @@
+openapi: 3.0.3
+info:
+  title: cert-herder HTTP API
+  description: 'JSON API for certificates (`/api/v1`). All `/api/v1/*` operations require an API key via `X-API-Key` or
+
+    `Authorization: Bearer <key>`. What a key may do depends on its role:
+
+
+    - `admin`: everything, including reading private keys
+
+    - `operator`: manage certificates, and read the configuration
+
+    - `viewer`: read everything except private keys and API keys
+
+    - `consumer`: read the certificates of one consumer, with their private keys
+
+
+    An operation outside the role gives 403. An object that belongs to someone else gives 404, as if it did not
+
+    exist. Every error has the form of the `Error` schema.
+
+
+    **Compatibility.** `GET /api/v1/version` returns the server''s version. Newer servers may add operations, optional
+
+    parameters, response fields, error codes and enum values, so clients must accept ones that they do not know.
+
+
+    **Bodies.** Request bodies are limited to 1 MiB, and unknown fields are rejected. In answers, a field without a value is
+
+    left out, not `null`. `PATCH` changes only the fields sent. Lists and `metadata` are replaced as a whole, and `config`
+
+    field by field. To clear an optional field, send `null` for an ID, number or time, `""` for text, and `[]` or `{}` for a
+
+    list or `metadata`. `null` for text changes nothing.
+
+
+    **Lists.** Without `limit` and `cursor`, a list has everything. With either, it comes in pages: get the next one from the
+
+    `Link` header with `rel="next"`, until there is none. Objects that are created or deleted meanwhile never make a
+
+    page repeat or skip others. Filters match exactly, and combine with paging.
+
+
+    **Repeating a request.** Send an `Idempotency-Key` with a `POST` that creates something, to repeat it safely if the answer
+
+    was lost. For 24 hours, the same request with the same key from the same API key gets the first answer again, with
+
+    `Idempotency-Replayed: true`. A key that was used for another request gives 422 `idempotency_mismatch`, and 409
+
+    `in_progress` while the first request is still running. A request that failed without changing anything is not
+
+    remembered, so the key can be used again.
+
+
+    Operational endpoints (`/health`, `/metrics`, `/crl/…`, ACME http-01 challenge) are unauthenticated.
+
+    '
+  version: 1.0.0
+  license:
+    name: MPL-2.0
+    url: https://mozilla.org/MPL/2.0/
+servers:
+- url: /
+  description: Default (same origin as the server)
+paths:
+  /health:
+    get:
+      tags:
+      - Operational
+      summary: Liveness probe
+      operationId: getHealth
+      security: []
+      responses:
+        '204':
+          description: Service is running (no body)
+  /api/v1/version:
+    get:
+      tags:
+      - Operational
+      summary: Get the version of the server
+      operationId: getServerVersion
+      description: For every role. Servers before 0.3.0 answer 404.
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerVersion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/stats:
+    get:
+      tags:
+      - Stats
+      summary: Certificate counts
+      operationId: getStats
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates:
+    get:
+      tags:
+      - Certificates
+      summary: List certificates
+      operationId: listCertificates
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      - $ref: '#/components/parameters/ConsumerID'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: All certificates that the caller may see, newest first
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Certificate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Certificates
+      summary: Create a certificate
+      operationId: createCertificate
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CertificateCreate'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Certificate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/import:
+    post:
+      tags:
+      - Certificates
+      summary: Import existing certificates from files
+      operationId: importCertificates
+      description: 'Reads PEM, DER and PKCS#12 (PFX) files together, so a certificate, its key and its chain may be in different
+
+        files. Each certificate is stored in its own transaction with `source: imported` and `provider_kind: manual`.
+
+        Importing the same files again is harmless. If an import fails halfway, repeat it.
+
+
+        A certificate becomes a new version of one that was imported before if exactly one, of the same consumer, has the
+
+        same names, CA, key type and use, and an older current version. The CA is the same if the issuer''s organisation
+
+        and country are, and both or neither are for tests. Superseded and expired certificates and certificate
+
+        authorities are skipped, and so is one that differs from an imported certificate only in its CA.
+
+
+        At most 20 files of 1 MiB, 1,000 PEM blocks in each, and 8 MiB for the whole request. PKCS#7 (`.p7b`) files,
+
+        Java keystores and encrypted PKCS#8 keys are reported as unsupported.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportInput'
+      responses:
+        '200':
+          description: What was found, and what was or would be done with it. Never contains keys or passwords.
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Busy'
+  /api/v1/certificates/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Certificates
+      summary: Get a certificate
+      operationId: getCertificate
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificateDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - Certificates
+      summary: Update a certificate
+      operationId: patchCertificate
+      description: 'Giving a certificate to another consumer lets that consumer read its private keys, so only an administrator may do it.
+
+        A certificate whose `acme_provider` no longer exists can be changed only if its renewal is, or is being, disabled.
+
+        An `issuer_id` without a `provider_kind` sets the kind that belongs to the issuer''s type, so that a manual or imported
+
+        certificate is renewed. Changing to `internal` clears the ACME settings.
+
+        `provider_kind: manual` cannot be combined with an issuer.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CertificatePatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Certificate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Certificates
+      summary: Delete a certificate
+      operationId: deleteCertificate
+      description: 'Also deletes its versions and private keys. Copies already delivered stay where they are.
+
+        Gives 409 while a job is working on the certificate.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/issue:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Certificates
+      summary: Queue issuing of an ACME certificate
+      operationId: issueCertificate
+      description: 'Always makes a new private key. Gives 409 while a job is working on the certificate. A revoked certificate gets the
+
+        status `pending_validation`.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '202':
+          description: Queued. Follow the job at the `Location` URL. A job already waiting for a retry runs now instead.
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+            Location:
+              description: URL of the job
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/renew:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Certificates
+      summary: Queue renewal of an ACME certificate
+      operationId: renewCertificate
+      description: 'Makes a new private key, unless the certificate''s profile has `reuse_key` and the key is not exposed.
+
+        Gives 409 while a job is working on the certificate, and 400 if the certificate is revoked: issue it instead.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '202':
+          description: Queued. Follow the job at the `Location` URL. A job already waiting for a retry runs now instead.
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+            Location:
+              description: URL of the job
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/csr:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Certificates
+      summary: Generate a CSR (manual provider only)
+      operationId: generateCertificateCSR
+      description: 'The private key is stored by the server. `key_type` defaults to `ec256`. Upload what the CA returns as a new
+
+        version.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CSRGenerateBody'
+      responses:
+        '200':
+          description: PEM certificate signing request
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/jobs:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Jobs
+      summary: List a certificate's jobs
+      operationId: listCertificateJobs
+      description: Newest first. Only the 50 newest, unless you use paging.
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Jobs, newest first. Finished jobs are deleted after 30 days.
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/deliveries:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Certificates
+      summary: Show where the certificate is delivered
+      operationId: listCertificateDeliveries
+      description: 'First the current version at each of the certificate''s destinations, including those not tried yet. Then older
+
+        versions and former destinations.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Delivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/deliver:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Certificates
+      summary: Deliver the current version now
+      operationId: deliverCertificate
+      description: 'Queues a delivery to each destination and returns at once, also after a delivery has failed. Follow it with
+
+        `GET /api/v1/certificates/{id}/deliveries`. While a destination refuses cert-herder''s login, deliveries there
+
+        still wait for the next login attempt.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Delivery'
+        '400':
+          description: Invalid ID, or the certificate has no version or no destination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/versions:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Certificates
+      summary: List a certificate's versions
+      operationId: listCertificateVersions
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Versions, newest first, without PEM data
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CertificateVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Certificates
+      summary: Upload a new version (manual provider only)
+      operationId: uploadCertificateVersion
+      description: 'The certificate must be valid for each of the certificate''s domains, by the name itself or a wildcard. Further
+
+        names are accepted if the consumer and profile permit them. A chain must contain the certificate''s issuer.
+
+
+        Without a private key, the one of the last CSR is used if it belongs to the certificate, or else that of the
+
+        current version.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionInput'
+      responses:
+        '200':
+          description: This is the current version already; nothing was stored
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadedVersion'
+        '201':
+          description: Stored as the newest version
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadedVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Busy'
+  /api/v1/certificates/{id}/versions/{version_id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: version_id
+      in: path
+      required: true
+      description: A version's ID, or `current` for the newest. `latest` means the same
+      schema:
+        type: string
+    get:
+      tags:
+      - Certificates
+      summary: Get a version with its certificate and chain
+      operationId: getCertificateVersion
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificateVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/versions/{version_id}/private-key:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: version_id
+      in: path
+      required: true
+      description: A version's ID, or `current` for the newest. `latest` means the same
+      schema:
+        type: string
+    get:
+      tags:
+      - Certificates
+      summary: Download a version's private key
+      operationId: getCertificatePrivateKey
+      description: 'Every download is recorded in the audit log.
+
+
+        To get a certificate and key that belong together, get the version first and use its `id` here. With `current`,
+
+        the certificate can be renewed between the two requests; compare `X-Certificate-Version` with that `id`.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: PEM private key
+          headers:
+            X-Certificate-Version:
+              description: ID of the version the key belongs to
+              schema:
+                type: string
+                format: uuid
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/versions/{version_id}/bundle.pem:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: version_id
+      in: path
+      required: true
+      description: A version's ID, or `current` for the newest. `latest` means the same
+      schema:
+        type: string
+    get:
+      tags:
+      - Certificates
+      summary: Download a version as one PEM document
+      operationId: getCertificateBundle
+      description: 'The certificate and its chain, and with `key=true` the private key, in this order. With the key it needs the
+
+        permission to read private keys, is recorded in the audit log and counts as collecting the version.
+
+        '
+      parameters:
+      - name: key
+        in: query
+        schema:
+          type: boolean
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: PEM
+          headers:
+            X-Certificate-Version:
+              description: ID of the version
+              schema:
+                type: string
+                format: uuid
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/versions/{version_id}/pfx:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: version_id
+      in: path
+      required: true
+      description: A version's ID, or `current` for the newest. `latest` means the same
+      schema:
+        type: string
+    post:
+      tags:
+      - Certificates
+      summary: Download a version as a PFX (PKCS#12) file
+      operationId: getCertificatePFX
+      description: 'The private key, certificate and chain, protected by the password. Every download is recorded in the audit
+
+        log, without the password, and counts as collecting the version.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PFXInput'
+      responses:
+        '200':
+          description: The PFX file
+          headers:
+            X-Certificate-Version:
+              description: ID of the version
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/x-pkcs12:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/certificates/{id}/versions/{version_id}/revoke:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: version_id
+      in: path
+      required: true
+      description: A version's ID, or `current` for the newest
+      schema:
+        type: string
+    post:
+      tags:
+      - Certificates
+      summary: Revoke a version
+      operationId: revokeCertificateVersion
+      description: 'For certificates from an internal CA. Without `replace`, revoking the newest version gives the certificate the status
+
+        `revoked`, its waiting jobs are cancelled, and it is not renewed any more until an operator issues it again.
+
+        After `key_compromise` everything of the tenant with the same key is revoked too. If a CA fails or refuses, the revocation
+
+        stays recorded and the version has `revocation_pending`. It is retried in the background, at least once an hour, until
+
+        the CA confirms or the version expires. The request can be repeated at any time, and must be for `replace`: nothing is
+
+        ordered in the background. If a renewal is running, `replace` gives 409 (`in_progress`) after the revocation; repeat it then.
+
+        The issuer that signed the version is asked, even if the certificate has another one by now.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionRevocationInput'
+      responses:
+        '200':
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Revoked'
+        '202':
+          description: Revoked, and a renewal is queued. `Location` is the job
+          headers:
+            Location:
+              description: URL of the job
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Revoked'
+        '400':
+          description: Invalid, or refused by the CA
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotRevoked'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          description: A renewal is running, so nothing was ordered in its place
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotRevoked'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotRevoked'
+        '502':
+          description: The CA failed (`ca_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotRevoked'
+        '503':
+          description: The CA cannot be reached (`ca_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotRevoked'
+  /api/v1/certificates/{id}/sign-csr:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Certificates
+      summary: Have an internal CA sign a CSR
+      operationId: signCertificateCSR
+      description: 'Stores a version without a private key. Of the CSR only the public key is used: names, usage and lifetime are those of
+
+        the certificate and its profile. A key that is weaker than the profile''s `key_type` is refused. Such a version is not
+
+        renewed automatically. Consumers can do this for their own
+
+        certificates.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignCSRInput'
+      responses:
+        '201':
+          description: Created, with `certificate_pem` and `chain_pem`
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificateVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '502':
+          $ref: '#/components/responses/CAFailed'
+        '503':
+          $ref: '#/components/responses/CAUnavailable'
+  /api/v1/jobs/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Jobs
+      summary: Get a job
+      operationId: getJob
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/consumers:
+    get:
+      tags:
+      - Consumers
+      summary: List consumers
+      operationId: listConsumers
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Consumer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Consumers
+      summary: Create a consumer
+      operationId: createConsumer
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsumerInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Consumer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/consumers/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Consumers
+      summary: Get a consumer
+      operationId: getConsumer
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Consumer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - Consumers
+      summary: Update a consumer
+      operationId: patchConsumer
+      description: 'The name cannot change while certificates of the consumer have destinations.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsumerPatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Consumer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Consumers
+      summary: Delete a consumer
+      operationId: deleteConsumer
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/profiles:
+    get:
+      tags:
+      - Profiles
+      summary: List profiles
+      operationId: listProfiles
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Profiles
+      summary: Create a profile
+      operationId: createProfile
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/profiles/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Profiles
+      summary: Get a profile
+      operationId: getProfile
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - Profiles
+      summary: Update a profile
+      operationId: patchProfile
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfilePatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Profiles
+      summary: Delete a profile
+      operationId: deleteProfile
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers:
+    get:
+      tags:
+      - Issuers
+      summary: List issuers
+      operationId: listIssuers
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Issuer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Issuers
+      summary: Create an issuer
+      operationId: createIssuer
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuerInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issuer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Issuers
+      summary: Get an issuer
+      operationId: getIssuer
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issuer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - Issuers
+      summary: Update an issuer
+      operationId: patchIssuer
+      description: '`type` cannot change. Changing the directory URL discards the stored secrets, so send them again. For
+
+        `vault_pki`, so does a change of the address, namespace or anything under `auth`.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuerPatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issuer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Issuers
+      summary: Delete an issuer
+      operationId: deleteIssuer
+      description: 'Refused while certificates or CAs have it. Also refused, unless `force` is true, while versions that it signed as
+
+        an internal CA have not expired and are not revoked, as they could not be revoked here any more.
+
+        '
+      parameters:
+      - name: force
+        in: query
+        description: Delete it although versions from it could still be revoked
+        schema:
+          type: boolean
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/authorities:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Built-in CA
+      summary: List the CAs of a built-in issuer
+      operationId: listAuthorities
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Authority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Built-in CA
+      summary: Add a CA
+      operationId: createAuthority
+      description: '`generate` makes an issuing CA, and a root for it unless `same_root_as` names a CA whose root signs this one too.
+
+        `csr` makes a key and a CSR for an offline root to sign. `import` stores an issuing CA that exists already.
+
+        Unless `activate` is true, the CA does not sign yet, but is in the trust bundle. See docs/internal-ca.md.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorityInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/authorities/{authority_id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: authority_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Built-in CA
+      summary: Get a CA
+      operationId: getAuthority
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Built-in CA
+      summary: Delete a CA and its key
+      operationId: deleteAuthority
+      description: 'Also deletes the records of what it signed, and its root if that signed no other CA here. Refused while the CA is
+
+        active, has certificates that have not expired, or has a root whose key would be lost, unless `force` is true.
+
+        '
+      parameters:
+      - name: force
+        in: query
+        description: Destroy it although it is still of use
+        schema:
+          type: boolean
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/authorities/{authority_id}/certificate:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: authority_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Built-in CA
+      summary: Store the certificate for a CSR
+      operationId: completeAuthority
+      description: 'For a CA that is `pending`. It becomes `ready`.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorityCertificateInput'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/authorities/{authority_id}/activate:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: authority_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Built-in CA
+      summary: Make a CA the one that signs
+      operationId: activateAuthority
+      description: 'The CA that signed until now is retired: it signs only CRLs.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/authorities/{authority_id}/revoke:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: authority_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Built-in CA
+      summary: Revoke a CA
+      operationId: revokeAuthority
+      description: 'Retires it for good and takes it out of the trust bundle. If its root was made here and still has its key, the root''s
+
+        CRL says so. An offline root must revoke it itself.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevocationInput'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/authorities/{authority_id}/root-key:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: authority_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Built-in CA
+      summary: Export the root and its key
+      operationId: exportAuthorityRootKey
+      description: 'Possible once, for a root that was made here, and recorded in the audit log. No other CA key can be exported.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RootKeyExportInput'
+      responses:
+        '200':
+          description: PKCS#12 file (AES-256, SHA-256)
+          content:
+            application/x-pkcs12:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Built-in CA
+      summary: Delete the root's key
+      operationId: deleteAuthorityRootKey
+      description: 'The root''s last CRL is signed before, and is valid as long as the root. Refused if the key was never exported,
+
+        unless `force` is true.
+
+        '
+      parameters:
+      - name: force
+        in: query
+        description: Destroy it although it is still of use
+        schema:
+          type: boolean
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/trust-bundle:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Built-in CA
+      summary: Download the CA certificates to trust
+      operationId: getIssuerTrustBundle
+      description: 'For issuers of the types `builtin` and `vault_pki`. Consumers can read it for the issuers that they may use.
+
+        409 with the code `no_trusted_ca` means that there is no CA to trust any more: stop using an older bundle.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: PEM
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: There is no CA to trust (`no_trusted_ca`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '502':
+          $ref: '#/components/responses/CAFailed'
+        '503':
+          $ref: '#/components/responses/CAUnavailable'
+  /api/v1/issuers/{id}/issued:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Built-in CA
+      summary: List certificates that the CAs signed
+      operationId: listIssuedCertificates
+      description: 'Those that have not expired, newest first, including those whose certificate was deleted here.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IssuedCertificate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/issuers/{id}/revoke:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Built-in CA
+      summary: Revoke a certificate by its serial number
+      operationId: revokeIssuedCertificate
+      description: 'Also works after the certificate was deleted here. The new CRL is published at once. After `key_compromise`
+
+        everything of the tenant with the same key is revoked too.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SerialRevocationInput'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SerialRevoked'
+        '400':
+          description: Invalid, or refused by the CA
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SerialNotRevoked'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SerialNotRevoked'
+        '502':
+          description: Another certificate with the key could not be revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SerialNotRevoked'
+        '503':
+          description: Another certificate with the key could not be revoked now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SerialNotRevoked'
+  /api/v1/issuers/{id}/renew-certificates:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Built-in CA
+      summary: Renew the certificates that the active CA has not signed
+      operationId: renewIssuerCertificates
+      description: 'To finish a rotation early. Certificates that already have an unfinished job keep it.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenewCertificatesInput'
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RenewCertificatesResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/dns-zones:
+    get:
+      tags:
+      - DNSZones
+      summary: List DNS zones
+      operationId: listDNSZones
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Domain'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - DNSZones
+      summary: Create a DNS zone
+      operationId: createDNSZone
+      description: Only in the default tenant. For other tenants, its administrators use `/tenants/{id}/dns-zones`.
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DNSZoneInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/dns-zones/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - DNSZones
+      summary: Get a DNS zone
+      operationId: getDNSZone
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - DNSZones
+      summary: Update a DNS zone
+      operationId: patchDNSZone
+      description: Only in the default tenant. For other tenants, its administrators use `/tenants/{id}/dns-zones/{zone_id}`.
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DNSZonePatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - DNSZones
+      summary: Delete a DNS zone
+      operationId: deleteDNSZone
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/destinations:
+    get:
+      tags:
+      - Destinations
+      summary: List destinations
+      operationId: listDestinations
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Destination'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Destinations
+      summary: Create a destination
+      operationId: createDestination
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/destinations/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Destinations
+      summary: Get a destination
+      operationId: getDestination
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - Destinations
+      summary: Update a destination
+      operationId: patchDestination
+      description: '`type` cannot change, nor can `path_template` while certificates use the destination. Changing the address or
+
+        login method discards the stored secrets, so send them again. Every certificate at the destination is delivered
+
+        again, which writes only what differs. An empty object `{}` does just that, and retries a refused login
+
+        unless there were four refusals in a row.
+
+        '
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationPatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Destinations
+      summary: Delete a destination
+      operationId: deleteDestination
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/credentials:
+    get:
+      tags:
+      - Credentials
+      summary: List API keys
+      operationId: listCredentials
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Credentials
+      summary: Create an API key
+      operationId: createCredential
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialInput'
+      responses:
+        '201':
+          description: Created. This is the only time the key is shown.
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/credentials/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    delete:
+      tags:
+      - Credentials
+      summary: Delete an API key
+      operationId: deleteCredential
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/credentials/{id}/revoke:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Credentials
+      summary: Revoke an API key, keeping it in the list
+      operationId: revokeCredential
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Revoked
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/tenants:
+    get:
+      tags:
+      - Tenants
+      summary: List tenants
+      operationId: listTenants
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Name'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Tenants
+      summary: Create a tenant
+      operationId: createTenant
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/tenants/{id}/credentials:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      tags:
+      - Tenants
+      summary: Create an administrator's API key for a tenant
+      operationId: createTenantCredential
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantCredentialInput'
+      responses:
+        '201':
+          description: Created. This is the only time the key is shown.
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/tenants/{id}/dns-zones:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      tags:
+      - Tenants
+      summary: List a tenant's DNS zones
+      operationId: listTenantDNSZones
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Domain'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          headers:
+            Link:
+              $ref: '#/components/headers/NextPage'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags:
+      - Tenants
+      summary: Create a tenant's DNS zone
+      operationId: createTenantDNSZone
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DNSZoneInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/IdempotencyMismatch'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/tenants/{id}/dns-zones/{zone_id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: zone_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Tenants
+      summary: Get a tenant's DNS zone
+      operationId: getTenantDNSZone
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      tags:
+      - Tenants
+      summary: Update a tenant's DNS zone
+      operationId: patchTenantDNSZone
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DNSZonePatch'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DNSZone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '408':
+          $ref: '#/components/responses/Timeout'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags:
+      - Tenants
+      summary: Delete a tenant's DNS zone
+      operationId: deleteTenantDNSZone
+      security:
+      - ApiKeyAuth: []
+      - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Raw API key value (same as X-API-Key), not a JWT.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: The most objects to return. Turns paging on; see the description of the API
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        format: int64
+    Cursor:
+      name: cursor
+      in: query
+      description: Where the page starts, from the `Link` header of the one before. Without `limit`, a page has 100 objects
+      schema:
+        type: string
+    Name:
+      name: name
+      in: query
+      description: Only objects with exactly this name
+      schema:
+        type: string
+    Domain:
+      name: domain
+      in: query
+      description: Only zones with exactly this domain
+      schema:
+        type: string
+    ConsumerID:
+      name: consumer_id
+      in: query
+      description: Only certificates of this consumer
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: 'Makes it safe to repeat the request; see the description of the API. Use a new random value, such as a UUID, for each
+
+        object to create. Servers before 0.3.0 ignore it.
+
+        '
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: ^[!-~]+$
+  headers:
+    NextPage:
+      description: The next page as `<URL>; rel="next"`, relative to the server. Only when paging, and absent on the last page
+      schema:
+        type: string
+    IdempotencyReplayed:
+      description: '`true` if this is the stored answer to an earlier request with the same `Idempotency-Key`'
+      schema:
+        type: string
+        enum:
+        - 'true'
+  responses:
+    BadRequest:
+      description: Invalid ID or input, or a reference to an object that does not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or invalid API key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: The key's role or tenant does not permit this
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: No such object, or not visible to the caller
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: 'The name or delivery path is taken (`exists`), the object is in use (`in_use`), a job or the first request with
+
+        this `Idempotency-Key` is running (`in_progress`), the CA is in nobody''s trust bundle yet (`no_trusted_ca`), or someone else changed the object since the `revision` you sent, or at the same moment (`changed`): read it again and retry
+
+        '
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Timeout:
+      description: The request body took too long to arrive
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooLarge:
+      description: The request body is too large
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServerError:
+      description: Server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    CAFailed:
+      description: The CA's server refused cert-herder's login or failed (`ca_failed`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    CAUnavailable:
+      description: The CA's server cannot be reached, or is sealed or busy; try again later (`ca_unavailable`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Busy:
+      description: Too many uploads are being processed (`busy`); try again after the time in `Retry-After`
+      headers:
+        Retry-After:
+          description: Seconds to wait
+          schema:
+            type: integer
+            format: int64
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    IdempotencyMismatch:
+      description: The `Idempotency-Key` was used for a different request (`idempotency_mismatch`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorDetail:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          $ref: '#/components/schemas/APIErrorCode'
+        message:
+          type: string
+          description: For people
+    ServerVersion:
+      type: object
+      required:
+      - version
+      - api_version
+      properties:
+        version:
+          type: string
+          description: Of the server, such as 0.3.0, or dev for a build that is not a release
+        api_version:
+          type: string
+          description: Major and minor version of this API, such as 1.0. The minor version grows with additions
+    ObjectName:
+      type: string
+      maxLength: 253
+      pattern: ^(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$
+      description: A name that can be part of a delivery path. It must not start with `_wildcard.`.
+    Revision:
+      type: integer
+      format: int64
+      description: 'Counts the changes of the object. Send the one that you read to make an update fail with 409 `changed` if
+
+        someone else changed the object since. Without it, the update applies to whatever is stored. Ignored when creating.
+
+        '
+    Job:
+      type: object
+      required:
+      - id
+      - kind
+      - certificate_id
+      - state
+      - attempts
+      - max_attempts
+      - requested_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/JobKind'
+        certificate_id:
+          type: string
+          format: uuid
+          description: For cert.revoke, this is the ID of the version instead
+        destination_id:
+          type: string
+          format: uuid
+          description: Only for deliveries
+        state:
+          $ref: '#/components/schemas/JobState'
+        attempts:
+          type: integer
+          format: int64
+        max_attempts:
+          type: integer
+          format: int64
+        next_attempt_at:
+          type: string
+          format: date-time
+          description: Only while queued
+        last_error:
+          type: string
+        requested_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    CertificateCreate:
+      type: object
+      description: 'acme_provider is also required for ACME, unless there is an issuer_id. provider_kind can be left out if there is an
+
+        issuer_id, whose type then decides.
+
+        '
+      required:
+      - name
+      - domains
+      properties:
+        name:
+          type: string
+          description: Unique for each consumer, and among certificates without one. New names must match ObjectName
+        provider_kind:
+          $ref: '#/components/schemas/ProviderKind'
+        acme_provider:
+          $ref: '#/components/schemas/ACMEProvider'
+        custom_acme_url:
+          type: string
+          description: Directory URL when acme_provider is custom
+        challenge_type:
+          $ref: '#/components/schemas/ChallengeType'
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Host names and IP addresses
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        consumer_id:
+          type: string
+          format: uuid
+          description: Owner. Its rules limit the names, profile and issuer
+        profile_id:
+          type: string
+          format: uuid
+        issuer_id:
+          type: string
+          format: uuid
+          description: Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual
+        destination_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        renewal_enabled:
+          type: boolean
+          description: When false, automated renewal is skipped
+        sunset_at:
+          type: string
+          format: date-time
+          description: Stop automated renewal from this time. The year must be 1 to 9999 in UTC
+        renewal_lead_seconds:
+          type: integer
+          description: How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter
+          format: int64
+        revision:
+          $ref: '#/components/schemas/Revision'
+    CertificatePatch:
+      type: object
+      description: 'An empty string clears acme_provider, custom_acme_url and challenge_type.
+
+        '
+      properties:
+        name:
+          type: string
+          description: Unique for each consumer, and among certificates without one. New names must match ObjectName
+        provider_kind:
+          $ref: '#/components/schemas/ProviderKind'
+        acme_provider:
+          $ref: '#/components/schemas/ACMEProvider'
+        custom_acme_url:
+          type: string
+          description: Directory URL when acme_provider is custom
+        challenge_type:
+          $ref: '#/components/schemas/ChallengeType'
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Host names and IP addresses
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        consumer_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Owner. Its rules limit the names, profile and issuer
+        profile_id:
+          type: string
+          format: uuid
+          nullable: true
+        issuer_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual
+        destination_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        renewal_enabled:
+          type: boolean
+          description: When false, automated renewal is skipped
+        sunset_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Stop automated renewal from this time. The year must be 1 to 9999 in UTC
+        renewal_lead_seconds:
+          type: integer
+          nullable: true
+          description: How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter
+          format: int64
+        revision:
+          $ref: '#/components/schemas/Revision'
+    Certificate:
+      type: object
+      required:
+      - id
+      - name
+      - provider_kind
+      - domains
+      - destination_ids
+      - renewal_enabled
+      - revision
+      - status
+      - source
+      - key_exposed
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Unique for each consumer, and among certificates without one. New names must match ObjectName
+        provider_kind:
+          $ref: '#/components/schemas/ProviderKind'
+        acme_provider:
+          $ref: '#/components/schemas/ACMEProvider'
+        custom_acme_url:
+          type: string
+          description: Directory URL when acme_provider is custom
+        challenge_type:
+          $ref: '#/components/schemas/ChallengeType'
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Host names and IP addresses
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        consumer_id:
+          type: string
+          format: uuid
+          description: Owner. Its rules limit the names, profile and issuer
+        profile_id:
+          type: string
+          format: uuid
+        issuer_id:
+          type: string
+          format: uuid
+          description: Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual
+        destination_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        renewal_enabled:
+          type: boolean
+          description: When false, automated renewal is skipped
+        sunset_at:
+          type: string
+          format: date-time
+          description: Stop automated renewal from this time. The year must be 1 to 9999 in UTC
+        renewal_lead_seconds:
+          type: integer
+          description: How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter
+          format: int64
+        revision:
+          $ref: '#/components/schemas/Revision'
+        status:
+          $ref: '#/components/schemas/CertificateStatus'
+        source:
+          $ref: '#/components/schemas/CertificateSource'
+        key_exposed:
+          type: boolean
+          description: Others may have the private key, for example because it was kept in Git
+        delivery_paths:
+          type: object
+          additionalProperties:
+            type: string
+          description: Path at each destination by destination ID
+        delivery_state:
+          $ref: '#/components/schemas/CertificateDeliveryState'
+        collected_at:
+          type: string
+          format: date-time
+          description: 'When the current version was last collected: its private key downloaded, or it delivered to a destination. Absent if never'
+        uncollected_since:
+          type: string
+          format: date-time
+          description: 'Set if the current version has a private key, was not collected, and replaces a version that was: whatever uses that one still has it. It is when the first version after that one was stored. Absent for revoked certificates'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CertificateDetail:
+      type: object
+      required:
+      - id
+      - name
+      - provider_kind
+      - domains
+      - destination_ids
+      - renewal_enabled
+      - revision
+      - status
+      - source
+      - key_exposed
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Unique for each consumer, and among certificates without one. New names must match ObjectName
+        provider_kind:
+          $ref: '#/components/schemas/ProviderKind'
+        acme_provider:
+          $ref: '#/components/schemas/ACMEProvider'
+        custom_acme_url:
+          type: string
+          description: Directory URL when acme_provider is custom
+        challenge_type:
+          $ref: '#/components/schemas/ChallengeType'
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Host names and IP addresses
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        consumer_id:
+          type: string
+          format: uuid
+          description: Owner. Its rules limit the names, profile and issuer
+        profile_id:
+          type: string
+          format: uuid
+        issuer_id:
+          type: string
+          format: uuid
+          description: Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual
+        destination_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        renewal_enabled:
+          type: boolean
+          description: When false, automated renewal is skipped
+        sunset_at:
+          type: string
+          format: date-time
+          description: Stop automated renewal from this time. The year must be 1 to 9999 in UTC
+        renewal_lead_seconds:
+          type: integer
+          description: How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter
+          format: int64
+        revision:
+          $ref: '#/components/schemas/Revision'
+        status:
+          $ref: '#/components/schemas/CertificateStatus'
+        source:
+          $ref: '#/components/schemas/CertificateSource'
+        key_exposed:
+          type: boolean
+          description: Others may have the private key, for example because it was kept in Git
+        delivery_paths:
+          type: object
+          additionalProperties:
+            type: string
+          description: Path at each destination by destination ID
+        delivery_state:
+          $ref: '#/components/schemas/CertificateDeliveryState'
+        collected_at:
+          type: string
+          format: date-time
+          description: 'When the current version was last collected: its private key downloaded, or it delivered to a destination. Absent if never'
+        uncollected_since:
+          type: string
+          format: date-time
+          description: 'Set if the current version has a private key, was not collected, and replaces a version that was: whatever uses that one still has it. It is when the first version after that one was stored. Absent for revoked certificates'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        latest_version:
+          $ref: '#/components/schemas/CertificateVersion'
+    CertificateVersion:
+      type: object
+      required:
+      - id
+      - sequence
+      - not_before
+      - not_after
+      - has_private_key
+      - has_chain
+      - created_at
+      - provider_kind
+      properties:
+        id:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          format: int64
+          description: 1 for the first version of the certificate, higher for later ones
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        fingerprint:
+          type: string
+          description: Lower-case hex SHA-256 of the certificate
+        serial:
+          type: string
+          description: Lower-case hex
+        renew_after:
+          type: string
+          format: date-time
+          description: When to renew, from the period that the CA suggests (ACME Renewal Information). Absent if it suggests none, or has not been asked yet
+        has_private_key:
+          type: boolean
+        has_chain:
+          type: boolean
+        certificate_pem:
+          type: string
+          description: Only when getting one version, and in the answer to a CSR
+        chain_pem:
+          type: string
+          description: Only when getting one version, and in the answer to a CSR
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          description: When it was revoked through cert-herder. Absent if it was not
+        revocation_pending:
+          type: boolean
+          description: A revocation was asked for that the CA has not confirmed, so programs still accept the version. It is retried in the background
+        revocation_reason:
+          $ref: '#/components/schemas/RevocationReason'
+        provider_kind:
+          $ref: '#/components/schemas/ProviderKind'
+        issuer_id:
+          type: string
+          format: uuid
+          description: The issuer that signed it, which may have been deleted since
+    UploadedVersion:
+      type: object
+      required:
+      - id
+      - sequence
+      - not_before
+      - not_after
+      - has_private_key
+      - has_chain
+      - created_at
+      - provider_kind
+      - findings
+      properties:
+        id:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          format: int64
+          description: 1 for the first version of the certificate, higher for later ones
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        fingerprint:
+          type: string
+          description: Lower-case hex SHA-256 of the certificate
+        serial:
+          type: string
+          description: Lower-case hex
+        renew_after:
+          type: string
+          format: date-time
+          description: When to renew, from the period that the CA suggests (ACME Renewal Information). Absent if it suggests none, or has not been asked yet
+        has_private_key:
+          type: boolean
+        has_chain:
+          type: boolean
+        certificate_pem:
+          type: string
+          description: Only when getting one version, and in the answer to a CSR
+        chain_pem:
+          type: string
+          description: Only when getting one version, and in the answer to a CSR
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          description: When it was revoked through cert-herder. Absent if it was not
+        revocation_pending:
+          type: boolean
+          description: A revocation was asked for that the CA has not confirmed, so programs still accept the version. It is retried in the background
+        revocation_reason:
+          $ref: '#/components/schemas/RevocationReason'
+        provider_kind:
+          $ref: '#/components/schemas/ProviderKind'
+        issuer_id:
+          type: string
+          format: uuid
+          description: The issuer that signed it, which may have been deleted since
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportFinding'
+    FileInput:
+      type: object
+      required:
+      - name
+      - content
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Used in the answer, in error messages and in the audit log
+        content:
+          type: string
+          format: byte
+    ImportInput:
+      type: object
+      required:
+      - files
+      properties:
+        files:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/FileInput'
+        passwords:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+          writeOnly: true
+          description: Tried on PKCS#12 files and old encrypted PEM keys
+        dry_run:
+          type: boolean
+          description: Say what would be done, and store nothing
+        with_key:
+          type: array
+          items:
+            type: string
+          description: 'Only in a dry run: fingerprints of certificates whose private key you have but do not send'
+        name:
+          type: string
+          maxLength: 253
+          pattern: ^(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$
+          description: For a certificate that is created. Allowed only if the files hold one that is current. By default derived from its common name
+        consumer_id:
+          type: string
+          format: uuid
+          description: Owner of what is created. Only this consumer's certificates get new versions
+        profile_id:
+          type: string
+          format: uuid
+          description: For what is created
+        destination_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: For what is created
+        key_exposed:
+          type: boolean
+          description: Others may have the private keys, for example because they were kept in Git. If not sent, a new version whose key was used before keeps or gets the mark, and anything else has none
+    ImportFinding:
+      type: object
+      required:
+      - code
+      - severity
+      - message
+      properties:
+        code:
+          $ref: '#/components/schemas/FindingCode'
+        severity:
+          $ref: '#/components/schemas/FindingSeverity'
+        message:
+          type: string
+    ImportItem:
+      type: object
+      required:
+      - action
+      - suggested_name
+      - names
+      - subject
+      - issuer
+      - serial
+      - fingerprint
+      - not_before
+      - not_after
+      - is_ca
+      - key_type
+      - signature_algorithm
+      - files
+      - has_key
+      - chain_status
+      properties:
+        action:
+          $ref: '#/components/schemas/ImportAction'
+        reason:
+          $ref: '#/components/schemas/ImportSkipReason'
+        message:
+          type: string
+        name:
+          type: string
+          description: Name of the managed certificate
+        certificate_id:
+          type: string
+          format: uuid
+        version_id:
+          type: string
+          format: uuid
+        suggested_name:
+          type: string
+        names:
+          type: array
+          items:
+            type: string
+        subject:
+          type: string
+        issuer:
+          type: string
+        serial:
+          type: string
+        fingerprint:
+          type: string
+          description: Lower-case hex SHA-256 of the certificate
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        is_ca:
+          type: boolean
+        key_type:
+          type: string
+        key_bits:
+          type: integer
+          format: int64
+        signature_algorithm:
+          type: string
+        files:
+          type: array
+          items:
+            type: string
+        has_key:
+          type: boolean
+        key_files:
+          type: array
+          items:
+            type: string
+        chain_status:
+          $ref: '#/components/schemas/ChainStatus'
+        chain:
+          type: array
+          items:
+            type: string
+          description: Fingerprints, issuer first, without the root
+        superseded_by:
+          type: string
+        supersedes:
+          type: array
+          items:
+            type: string
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportFinding'
+    ImportKey:
+      type: object
+      required:
+      - key_type
+      - fingerprint
+      - files
+      properties:
+        key_type:
+          type: string
+        key_bits:
+          type: integer
+          format: int64
+        fingerprint:
+          type: string
+          description: Of the public key
+        files:
+          type: array
+          items:
+            type: string
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportFinding'
+    ImportFile:
+      type: object
+      description: 'What was found in a file. Counts of 0 are left out.
+
+        '
+      required:
+      - path
+      properties:
+        path:
+          type: string
+        certificates:
+          type: integer
+          format: int64
+        keys:
+          type: integer
+          format: int64
+        requests:
+          type: integer
+          format: int64
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportFinding'
+    ImportResult:
+      type: object
+      required:
+      - dry_run
+      - certificates
+      - keys
+      - files
+      - ignored_files
+      - truncated
+      properties:
+        dry_run:
+          type: boolean
+        certificates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportItem'
+        keys:
+          type: array
+          description: Private keys for which no certificate was found. They are not stored
+          items:
+            $ref: '#/components/schemas/ImportKey'
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportFile'
+        ignored_files:
+          type: integer
+          description: Files with nothing of interest
+          format: int64
+        truncated:
+          type: boolean
+          description: 'A limit was reached, so there may be more. Only in a dry run: otherwise the import is refused'
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportFinding'
+    VersionInput:
+      type: object
+      description: 'Either certificate_pem or files is required.
+
+        '
+      properties:
+        certificate_pem:
+          type: string
+          description: May also contain the chain and the private key
+        files:
+          type: array
+          maxItems: 20
+          description: PEM, DER or PKCS#12 files that together hold one certificate, and optionally its chain and private key
+          items:
+            $ref: '#/components/schemas/FileInput'
+        passwords:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+          writeOnly: true
+          description: Tried on PKCS#12 files and old encrypted PEM keys
+        chain_pem:
+          type: string
+        private_key_pem:
+          type: string
+          writeOnly: true
+          description: Not encrypted
+        key_exposed:
+          type: boolean
+          description: Others may have the private key. If not sent, the key of the current version stays as it is marked, one of an earlier version is marked, and a new one is not
+        force:
+          type: boolean
+          description: Accept a certificate that is older than the current version, not valid now, or lacks a private key although one was expected
+    Delivery:
+      type: object
+      required:
+      - destination_id
+      - current
+      - state
+      - has_private_key
+      properties:
+        destination_id:
+          type: string
+          format: uuid
+        path:
+          type: string
+        current:
+          type: boolean
+          description: False for older versions and former destinations
+        state:
+          $ref: '#/components/schemas/DeliveryState'
+        version_id:
+          type: string
+          format: uuid
+          description: Absent if there is no version yet
+        sequence:
+          type: integer
+          format: int64
+        has_private_key:
+          type: boolean
+          description: False if the version is delivered without its key, because cert-herder does not have it
+        revision:
+          type: string
+          description: The destination's own version of the entry
+        last_error:
+          type: string
+          description: Why the last attempt failed, or a note that someone had changed the entry
+        next_attempt_at:
+          type: string
+          format: date-time
+        delivered_at:
+          type: string
+          format: date-time
+        checked_at:
+          type: string
+          format: date-time
+    ConsumerInput:
+      type: object
+      required:
+      - name
+      - name_patterns
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        name_patterns:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Permitted certificate names. * stands for part of a label and ** for anything
+        profile_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        issuer_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        revision:
+          $ref: '#/components/schemas/Revision'
+    ConsumerPatch:
+      type: object
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        name_patterns:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Permitted certificate names. * stands for part of a label and ** for anything
+        profile_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        issuer_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        revision:
+          $ref: '#/components/schemas/Revision'
+    Consumer:
+      type: object
+      required:
+      - id
+      - name
+      - name_patterns
+      - profile_ids
+      - issuer_ids
+      - revision
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        name_patterns:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Permitted certificate names. * stands for part of a label and ** for anything
+        profile_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        issuer_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        revision:
+          $ref: '#/components/schemas/Revision'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ProfileInput:
+      type: object
+      required:
+      - name
+      - usage
+      - key_type
+      - name_patterns
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        usage:
+          $ref: '#/components/schemas/ProfileUsage'
+        key_type:
+          $ref: '#/components/schemas/KeyType'
+        lifetime_seconds:
+          type: integer
+          minimum: 3600
+          description: Has no effect with ACME CAs, which choose the lifetime themselves
+          format: int64
+        renewal_lead_seconds:
+          type: integer
+          minimum: 1
+          description: For certificates that do not set it themselves
+          format: int64
+        reuse_key:
+          type: boolean
+          description: Keep the private key at renewal, whatever its type, unless it is marked as exposed
+        name_patterns:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Permitted certificate names. * stands for part of a label and ** for anything
+        revision:
+          $ref: '#/components/schemas/Revision'
+    ProfilePatch:
+      type: object
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        usage:
+          $ref: '#/components/schemas/ProfileUsage'
+        key_type:
+          $ref: '#/components/schemas/KeyType'
+        lifetime_seconds:
+          type: integer
+          minimum: 3600
+          nullable: true
+          description: Has no effect with ACME CAs, which choose the lifetime themselves
+          format: int64
+        renewal_lead_seconds:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: For certificates that do not set it themselves
+          format: int64
+        reuse_key:
+          type: boolean
+          description: Keep the private key at renewal, whatever its type, unless it is marked as exposed
+        name_patterns:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Permitted certificate names. * stands for part of a label and ** for anything
+        revision:
+          $ref: '#/components/schemas/Revision'
+    Profile:
+      type: object
+      required:
+      - id
+      - name
+      - usage
+      - key_type
+      - name_patterns
+      - reuse_key
+      - revision
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        usage:
+          $ref: '#/components/schemas/ProfileUsage'
+        key_type:
+          $ref: '#/components/schemas/KeyType'
+        lifetime_seconds:
+          type: integer
+          minimum: 3600
+          description: Has no effect with ACME CAs, which choose the lifetime themselves
+          format: int64
+        renewal_lead_seconds:
+          type: integer
+          minimum: 1
+          description: For certificates that do not set it themselves
+          format: int64
+        reuse_key:
+          type: boolean
+          description: Keep the private key at renewal, whatever its type, unless it is marked as exposed
+        name_patterns:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Permitted certificate names. * stands for part of a label and ** for anything
+        revision:
+          $ref: '#/components/schemas/Revision'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    IssuerInput:
+      type: object
+      description: 'config and secrets depend on the type. The type acme needs directory_url, vault_pki needs address, role and auth, and builtin needs nothing.
+
+        '
+      required:
+      - name
+      - type
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        type:
+          $ref: '#/components/schemas/IssuerType'
+        config:
+          $ref: '#/components/schemas/IssuerConfig'
+        secrets:
+          $ref: '#/components/schemas/IssuerSecrets'
+        revision:
+          $ref: '#/components/schemas/Revision'
+    IssuerPatch:
+      type: object
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        type:
+          $ref: '#/components/schemas/IssuerType'
+        config:
+          $ref: '#/components/schemas/IssuerConfig'
+        secrets:
+          $ref: '#/components/schemas/IssuerSecrets'
+        revision:
+          $ref: '#/components/schemas/Revision'
+    Issuer:
+      type: object
+      required:
+      - id
+      - name
+      - type
+      - config
+      - revision
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        type:
+          $ref: '#/components/schemas/IssuerType'
+        config:
+          $ref: '#/components/schemas/IssuerConfig'
+        revision:
+          $ref: '#/components/schemas/Revision'
+        secrets_set:
+          type: object
+          additionalProperties:
+            type: boolean
+          description: Which secrets are stored
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    IssuerConfig:
+      type: object
+      description: The issuer's type decides which of these fields it has. Others are refused.
+      properties:
+        directory_url:
+          type: string
+          format: uri
+          description: acme, required
+        contact_email:
+          type: string
+          format: email
+          description: acme
+        eab_key_id:
+          type: string
+          description: acme. External account binding; needs the secret eab_hmac
+        address:
+          type: string
+          format: uri
+          description: vault_pki, required. The server
+        namespace:
+          type: string
+          description: vault_pki
+        mount:
+          type: string
+          description: vault_pki. Mount of the PKI secrets engine; defaults to pki
+        role:
+          type: string
+          description: vault_pki, required. Role that signs. Set use_csr_common_name and use_csr_sans to false on it
+        auth:
+          $ref: '#/components/schemas/VaultAuth'
+        ca_pem:
+          type: string
+          description: vault_pki. CA certificates to trust for this server
+        crl_base_url:
+          type: string
+          format: uri
+          description: builtin. Start of the CRLs' addresses, if not CERT_HERDER_PUBLIC_URL. Plain HTTP is normal here
+    IssuerSecrets:
+      type: object
+      writeOnly: true
+      description: Those not sent are kept. An empty string or null removes one
+      properties:
+        eab_hmac:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: acme, with eab_key_id
+        token:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: vault_pki. For the auth method token
+        secret_id:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: vault_pki. For the auth method approle
+    DNSZoneInput:
+      type: object
+      required:
+      - provider
+      - domain
+      - hosted_zone_id
+      properties:
+        provider:
+          $ref: '#/components/schemas/DNSProvider'
+        domain:
+          type: string
+        hosted_zone_id:
+          type: string
+        region:
+          type: string
+        role_arn:
+          type: string
+          description: IAM role to assume; without one the service uses its own AWS identity
+        revision:
+          $ref: '#/components/schemas/Revision'
+    DNSZonePatch:
+      type: object
+      properties:
+        provider:
+          $ref: '#/components/schemas/DNSProvider'
+        domain:
+          type: string
+        hosted_zone_id:
+          type: string
+        region:
+          type: string
+        role_arn:
+          type: string
+          description: IAM role to assume; without one the service uses its own AWS identity
+        revision:
+          $ref: '#/components/schemas/Revision'
+    DNSZone:
+      type: object
+      required:
+      - id
+      - provider
+      - domain
+      - hosted_zone_id
+      - revision
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider:
+          $ref: '#/components/schemas/DNSProvider'
+        domain:
+          type: string
+        hosted_zone_id:
+          type: string
+        region:
+          type: string
+        role_arn:
+          type: string
+          description: IAM role to assume; without one the service uses its own AWS identity
+        revision:
+          $ref: '#/components/schemas/Revision'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DestinationInput:
+      type: object
+      required:
+      - name
+      - type
+      - config
+      - secrets
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        config:
+          $ref: '#/components/schemas/VaultKVConfig'
+        secrets:
+          $ref: '#/components/schemas/DestinationSecrets'
+        revision:
+          $ref: '#/components/schemas/Revision'
+    DestinationPatch:
+      type: object
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        config:
+          $ref: '#/components/schemas/VaultKVConfigPatch'
+        secrets:
+          $ref: '#/components/schemas/DestinationSecrets'
+        revision:
+          $ref: '#/components/schemas/Revision'
+    Destination:
+      type: object
+      required:
+      - id
+      - name
+      - type
+      - config
+      - revision
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ObjectName'
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        config:
+          $ref: '#/components/schemas/VaultKVConfig'
+        revision:
+          $ref: '#/components/schemas/Revision'
+        secrets_set:
+          type: object
+          additionalProperties:
+            type: boolean
+          description: Which secrets are stored
+        login_error:
+          type: string
+          description: Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DestinationSecrets:
+      type: object
+      writeOnly: true
+      description: Those not sent are kept. An empty string or null removes one
+      properties:
+        token:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: For the auth method token
+        secret_id:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: For the auth method approle
+    VaultKVConfig:
+      type: object
+      required:
+      - address
+      - mount
+      - path_template
+      - auth
+      properties:
+        address:
+          type: string
+          format: uri
+        namespace:
+          type: string
+        mount:
+          type: string
+        path_template:
+          type: string
+          description: Path below the mount, such as certs/{consumer}/{name}. Placeholders are {tenant}, {consumer}, {name} and {certificate_id}, at most one between slashes, and one of the last two is required
+        auth:
+          $ref: '#/components/schemas/VaultAuth'
+        ca_pem:
+          type: string
+          description: CA certificates to trust for this server
+    VaultKVConfigPatch:
+      type: object
+      description: 'Fields that are not sent keep their value. A new address or auth method drops the stored secrets.
+
+        '
+      properties:
+        address:
+          type: string
+          format: uri
+        namespace:
+          type: string
+        mount:
+          type: string
+        path_template:
+          type: string
+          description: Path below the mount, such as certs/{consumer}/{name}. Placeholders are {tenant}, {consumer}, {name} and {certificate_id}, at most one between slashes, and one of the last two is required
+        auth:
+          $ref: '#/components/schemas/VaultAuth'
+        ca_pem:
+          type: string
+          description: CA certificates to trust for this server
+    VaultAuth:
+      type: object
+      description: 'How to log in to HashiCorp Vault or OpenBao.
+
+        '
+      properties:
+        method:
+          $ref: '#/components/schemas/VaultAuthMethod'
+        mount:
+          type: string
+          description: For approle; defaults to approle
+        role_id:
+          type: string
+          description: For approle
+    Revoked:
+      type: object
+      required:
+      - revoked
+      - still_valid
+      - other_certificates
+      - other_serials
+      properties:
+        revoked:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Versions that this request revoked, the requested one first
+        still_valid:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Versions of the certificate that programs still accept
+        other_certificates:
+          type: array
+          description: After key_compromise, other certificates with the same key
+          items:
+            $ref: '#/components/schemas/AffectedCertificate'
+        other_serials:
+          type: array
+          items:
+            type: string
+          description: Revoked certificates that have no version here any more
+        job:
+          $ref: '#/components/schemas/Job'
+    NotRevoked:
+      type: object
+      description: 'An error. If the revocation was recorded but a CA failed or refused, or a replacement could not be ordered, the other
+
+        fields of the successful answer are there too. Repeat the request.
+
+        '
+      required:
+      - error
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+        revoked:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Versions that this request revoked, the requested one first
+        still_valid:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Versions of the certificate that programs still accept
+        other_certificates:
+          type: array
+          description: After key_compromise, other certificates with the same key
+          items:
+            $ref: '#/components/schemas/AffectedCertificate'
+        other_serials:
+          type: array
+          items:
+            type: string
+          description: Revoked certificates that have no version here any more
+    SerialRevoked:
+      type: object
+      required:
+      - authority_id
+      - serial
+      - fingerprint
+      - names
+      - not_before
+      - not_after
+      - certificates
+      - other_serials
+      properties:
+        authority_id:
+          type: string
+          format: uuid
+        serial:
+          type: string
+        fingerprint:
+          type: string
+        certificate_id:
+          type: string
+          format: uuid
+          description: The certificate may have been deleted
+        names:
+          type: array
+          items:
+            type: string
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        revocation_reason:
+          $ref: '#/components/schemas/RevocationReason'
+        certificates:
+          type: array
+          description: Managed certificates with versions that this revoked
+          items:
+            $ref: '#/components/schemas/AffectedCertificate'
+        other_serials:
+          type: array
+          items:
+            type: string
+          description: Revoked certificates that have no version here any more
+    SerialNotRevoked:
+      type: object
+      description: 'An error. If the revocation was recorded but a CA failed or refused, or a replacement could not be ordered, the other
+
+        fields of the successful answer are there too. Repeat the request.
+
+        '
+      required:
+      - error
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+        authority_id:
+          type: string
+          format: uuid
+        serial:
+          type: string
+        fingerprint:
+          type: string
+        certificate_id:
+          type: string
+          format: uuid
+          description: The certificate may have been deleted
+        names:
+          type: array
+          items:
+            type: string
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        revocation_reason:
+          $ref: '#/components/schemas/RevocationReason'
+        certificates:
+          type: array
+          description: Managed certificates with versions that this revoked
+          items:
+            $ref: '#/components/schemas/AffectedCertificate'
+        other_serials:
+          type: array
+          items:
+            type: string
+          description: Revoked certificates that have no version here any more
+    AffectedCertificate:
+      type: object
+      required:
+      - certificate_id
+      - name
+      - revoked
+      - still_valid
+      properties:
+        certificate_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        revoked:
+          type: array
+          items:
+            type: string
+            format: uuid
+        still_valid:
+          type: array
+          items:
+            type: string
+            format: uuid
+    RevocationReason:
+      type: string
+      enum:
+      - unspecified
+      - key_compromise
+      - affiliation_changed
+      - superseded
+      - cessation_of_operation
+      - privilege_withdrawn
+    RevocationInput:
+      type: object
+      required:
+      - reason
+      properties:
+        reason:
+          $ref: '#/components/schemas/RevocationReason'
+    VersionRevocationInput:
+      type: object
+      required:
+      - reason
+      properties:
+        reason:
+          $ref: '#/components/schemas/RevocationReason'
+        replace:
+          type: boolean
+          description: Renew the certificate at once. Only if the newest version is among those revoked
+    SerialRevocationInput:
+      type: object
+      required:
+      - serial
+      - reason
+      properties:
+        serial:
+          type: string
+          description: Hexadecimal, with or without colons
+        reason:
+          $ref: '#/components/schemas/RevocationReason'
+    SignCSRInput:
+      type: object
+      required:
+      - csr
+      properties:
+        csr:
+          type: string
+          description: PEM
+    PFXInput:
+      type: object
+      required:
+      - password
+      properties:
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 256
+          writeOnly: true
+          description: All that protects the key in the file. Printable ASCII only, because Java cannot open files with other passwords
+        format:
+          $ref: '#/components/schemas/PFXFormat'
+    RootKeyExportInput:
+      type: object
+      required:
+      - password
+      properties:
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 128
+          writeOnly: true
+          description: Printable ASCII only
+    RenewCertificatesInput:
+      type: object
+      properties:
+        over_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 2592000
+          description: Spread the renewals over this time
+    RenewCertificatesResult:
+      type: object
+      required:
+      - renewing
+      - manual
+      properties:
+        renewing:
+          type: integer
+          format: int64
+        manual:
+          type: array
+          description: Certificates that are not renewed automatically
+          items:
+            type: string
+            format: uuid
+    AuthoritySubject:
+      type: object
+      description: 'For generate and csr.
+
+        '
+      required:
+      - common_name
+      properties:
+        common_name:
+          type: string
+          maxLength: 64
+        organization:
+          type: string
+          maxLength: 64
+        country:
+          type: string
+          pattern: ^[A-Z]{2}$
+    AuthorityInput:
+      type: object
+      required:
+      - method
+      properties:
+        method:
+          $ref: '#/components/schemas/AuthorityMethod'
+        subject:
+          $ref: '#/components/schemas/AuthoritySubject'
+        key_type:
+          $ref: '#/components/schemas/AuthorityKeyType'
+        lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 86400
+          maximum: 946080000
+          description: For generate. Defaults to 5 years
+        root_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 86400
+          maximum: 946080000
+          description: For generate with a new root. Defaults to 20 years
+        same_root_as:
+          type: string
+          format: uuid
+          description: 'For generate: a CA of this issuer whose root also signs the new one'
+        permitted_dns_names:
+          type: array
+          items:
+            type: string
+          description: 'For generate: the CA can sign only for these domains and names below them, and for no IP addresses'
+        client_only:
+          type: boolean
+          description: 'For generate: the CA can sign only client certificates'
+        certificate_pem:
+          type: string
+          description: 'For import: the CA''s certificate, then the others up to and including the root'
+        private_key_pem:
+          type: string
+          writeOnly: true
+          description: For import
+        activate:
+          type: boolean
+          description: For generate and import
+    Authority:
+      type: object
+      required:
+      - id
+      - state
+      - client_only
+      - certificates_issued
+      - certificates_unexpired
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/AuthorityState'
+        subject:
+          type: string
+        issuer:
+          type: string
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        permitted_dns_names:
+          type: array
+          items:
+            type: string
+        client_only:
+          type: boolean
+        csr_pem:
+          type: string
+          description: While pending
+        certificate_pem:
+          type: string
+        chain_pem:
+          type: string
+          description: From its issuer up to and including the root
+        crl_url:
+          type: string
+          format: uri
+        crl_number:
+          type: integer
+          format: int64
+        crl_next_update:
+          type: string
+          format: date-time
+        certificates_issued:
+          type: integer
+          format: int64
+        certificates_unexpired:
+          type: integer
+          format: int64
+        warning:
+          type: string
+          description: What somebody should do about this CA
+        root:
+          $ref: '#/components/schemas/AuthorityRoot'
+        created_at:
+          type: string
+          format: date-time
+        activated_at:
+          type: string
+          format: date-time
+        retired_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        revocation_reason:
+          $ref: '#/components/schemas/RevocationReason'
+    AuthorityRoot:
+      type: object
+      description: 'Only if the root was made here.
+
+        '
+      required:
+      - id
+      - not_after
+      - has_key
+      properties:
+        id:
+          type: string
+          format: uuid
+        not_after:
+          type: string
+          format: date-time
+        has_key:
+          type: boolean
+        key_exported_at:
+          type: string
+          format: date-time
+    AuthorityCertificateInput:
+      type: object
+      required:
+      - certificate_pem
+      properties:
+        certificate_pem:
+          type: string
+          description: The CA's certificate, then the others up to and including the root
+    IssuedCertificate:
+      type: object
+      required:
+      - authority_id
+      - serial
+      - fingerprint
+      - names
+      - not_before
+      - not_after
+      properties:
+        authority_id:
+          type: string
+          format: uuid
+        serial:
+          type: string
+        fingerprint:
+          type: string
+        certificate_id:
+          type: string
+          format: uuid
+          description: The certificate may have been deleted
+        names:
+          type: array
+          items:
+            type: string
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        revocation_reason:
+          $ref: '#/components/schemas/RevocationReason'
+    CredentialInput:
+      type: object
+      required:
+      - name
+      - role
+      - expires_at
+      properties:
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        consumer_id:
+          type: string
+          format: uuid
+          description: Required for the consumer role, and only allowed there
+        expires_at:
+          type: string
+          format: date-time
+        secret:
+          type: string
+          writeOnly: true
+          minLength: 43
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+$
+          description: 'The secret part of the key, which is then ch_<key_id>.<secret>. Take it from a cryptographic random generator: 32 bytes as Base64url without padding, for example. Without it, the server makes one. Servers before 0.3.0 refuse this field'
+    Credential:
+      type: object
+      required:
+      - id
+      - name
+      - role
+      - expires_at
+      - key_id
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        consumer_id:
+          type: string
+          format: uuid
+          description: Required for the consumer role, and only allowed there
+        expires_at:
+          type: string
+          format: date-time
+        key_id:
+          type: string
+          description: Public part of the key
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    CredentialCreated:
+      type: object
+      required:
+      - id
+      - name
+      - role
+      - expires_at
+      - key_id
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        consumer_id:
+          type: string
+          format: uuid
+          description: Required for the consumer role, and only allowed there
+        expires_at:
+          type: string
+          format: date-time
+        key_id:
+          type: string
+          description: Public part of the key
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        key:
+          type: string
+          description: The API key, which is shown only here. Absent if the request had a secret
+    TenantInput:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          $ref: '#/components/schemas/ObjectName'
+    Tenant:
+      type: object
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    TenantCredentialInput:
+      type: object
+      required:
+      - name
+      - expires_at
+      properties:
+        name:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        secret:
+          type: string
+          writeOnly: true
+          minLength: 43
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+$
+          description: 'The secret part of the key, which is then ch_<key_id>.<secret>. Take it from a cryptographic random generator: 32 bytes as Base64url without padding, for example. Without it, the server makes one. Servers before 0.3.0 refuse this field'
+    ACMEProvider:
+      type: string
+      enum:
+      - letsencrypt
+      - letsencrypt_staging
+      - zerossl
+      - google_trust_services
+      - google_trust_test
+      - sectigo_dv
+      - sslcom_dv_rsa
+      - digicert
+      - custom
+    ProviderKind:
+      type: string
+      enum:
+      - acme
+      - internal
+      - manual
+    ChallengeType:
+      type: string
+      enum:
+      - dns-01
+      - http-01
+    CertificateStatus:
+      type: string
+      enum:
+      - draft
+      - pending_validation
+      - issued
+      - failed
+      - renewing
+      - revoked
+    CSRGenerateBody:
+      type: object
+      properties:
+        key_type:
+          $ref: '#/components/schemas/KeyType'
+    StatsBreakdown:
+      type: object
+      required:
+      - provider_kind
+      - status
+      - count
+      properties:
+        provider_kind:
+          type: string
+        status:
+          type: string
+        acme_provider:
+          type: string
+        challenge_type:
+          type: string
+        count:
+          type: integer
+          format: int64
+    StatsResponse:
+      type: object
+      required:
+      - generated_at
+      - total
+      - breakdowns
+      - by_status
+      - by_provider_kind
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        total:
+          type: integer
+          format: int64
+        breakdowns:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatsBreakdown'
+        by_status:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        by_provider_kind:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+    JobKind:
+      type: string
+      enum:
+      - cert.issue
+      - cert.renew
+      - cert.renew_due
+      - cert.revoke
+      - delivery.deliver
+      - delivery.check
+    JobState:
+      type: string
+      enum:
+      - queued
+      - running
+      - succeeded
+      - failed
+      description: A job waiting to be retried is queued and has a last_error
+    CertificateSource:
+      type: string
+      enum:
+      - acme
+      - internal
+      - manual
+      - imported
+    CertificateDeliveryState:
+      type: string
+      enum:
+      - pending
+      - delivered
+      - failed
+      - drifted
+      description: The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations
+    FindingCode:
+      type: string
+      description: Stable, for programs
+      enum:
+      - expired
+      - expires_soon
+      - not_yet_valid
+      - no_key
+      - key_without_certificate
+      - shared_key
+      - ca_key
+      - weak_key
+      - weak_signature
+      - ed25519
+      - incomplete_chain
+      - wrong_chain
+      - expired_chain
+      - self_signed
+      - other_issuer
+      - duplicate
+      - encrypted
+      - unparsable
+      - unsupported
+      - unreadable
+      - symlink
+      - too_large
+      - limit
+    FindingSeverity:
+      type: string
+      enum:
+      - info
+      - warning
+      - error
+    ImportAction:
+      type: string
+      enum:
+      - created
+      - new_version
+      - present
+      - skipped
+      description: In a dry run, what would be done. present means already stored
+    ImportSkipReason:
+      type: string
+      enum:
+      - superseded
+      - ca_certificate
+      - expired
+      - unsupported_names
+      - invalid_name
+      - not_permitted
+      - name_taken
+      - path_taken
+      - ambiguous
+      - key_not_stored
+      description: 'Why it was skipped. key_not_stored comes with present: the files have the private key, but it is not stored'
+    ChainStatus:
+      type: string
+      enum:
+      - complete
+      - open
+      - missing
+      - self_signed
+      description: open is normal when the root is left out
+    DeliveryState:
+      type: string
+      enum:
+      - pending
+      - delivered
+      - failed
+      - drifted
+      - superseded
+      description: pending is tried again by itself, also after an error; failed is not, until something changes, except that a version that was there before is looked at every 6 hours; drifted means the destination no longer holds what was delivered; superseded means a newer version took its place
+    ProfileUsage:
+      type: string
+      enum:
+      - server
+      - client
+      - both
+      description: ACME CAs do not issue client certificates, so they refuse client, and both gives a server certificate
+    KeyType:
+      type: string
+      enum:
+      - ec256
+      - ec384
+      - rsa2048
+      description: Type of new private keys
+    IssuerType:
+      type: string
+      enum:
+      - acme
+      - builtin
+      - vault_pki
+      description: Decides which fields of config apply
+    DNSProvider:
+      type: string
+      enum:
+      - route53
+    DestinationType:
+      type: string
+      enum:
+      - vault_kv
+    VaultAuthMethod:
+      type: string
+      enum:
+      - approle
+      - token
+      description: Required when creating. approle needs the secret secret_id, and token the secret token
+    PFXFormat:
+      type: string
+      enum:
+      - modern
+      - legacy
+      description: 'modern uses AES-256 and SHA-256 and is read by OpenSSL 1.1.1, Java 12 and Windows Server 2019 and later. legacy uses 3DES and SHA-1, which is weak: only for software that cannot read modern'
+    AuthorityMethod:
+      type: string
+      enum:
+      - generate
+      - csr
+      - import
+    AuthorityKeyType:
+      type: string
+      enum:
+      - ec256
+      - ec384
+      description: For generate and csr
+    AuthorityState:
+      type: string
+      enum:
+      - pending
+      - ready
+      - active
+      - retired
+      description: pending waits for a certificate; ready is in the trust bundle; active signs; retired signs only CRLs
+    Role:
+      type: string
+      enum:
+      - admin
+      - operator
+      - viewer
+      - consumer
+    ErrorResponse:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+    APIErrorCode:
+      type: string
+      description: 'Stable, for programs. Newer servers can have others, so decide by the HTTP status when a code is unknown.
+
+
+        - `invalid` (400), `bad_reference` (400): invalid input, or a reference to an object that does not exist
+
+        - `unauthenticated` (401), `forbidden` (403)
+
+        - `not_found` (404), `no_private_key` (404): the version has none
+
+        - `method_not_allowed` (405), `timeout` (408), `too_large` (413)
+
+        - `exists` (409): the name or delivery path is taken
+
+        - `changed` (409): someone else changed the object; read it again
+
+        - `in_use` (409), `in_progress` (409), `no_trusted_ca` (409)
+
+        - `idempotency_mismatch` (422)
+
+        - `internal` (500), `ca_failed` (502), `ca_unavailable` (503), `busy` (503)
+
+        '
+      enum:
+      - invalid
+      - bad_reference
+      - unauthenticated
+      - forbidden
+      - not_found
+      - no_private_key
+      - method_not_allowed
+      - timeout
+      - too_large
+      - exists
+      - changed
+      - in_use
+      - in_progress
+      - no_trusted_ca
+      - idempotency_mismatch
+      - internal
+      - ca_failed
+      - ca_unavailable
+      - busy

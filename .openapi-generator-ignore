@@ -1,0 +1,14 @@
+# Maintained by hand
+/.gitignore
+/api/openapi.yaml
+/README.md
+/go.mod
+/go.sum
+
+# Not used
+/.travis.yml
+/git_push.sh
+
+# Stubs and pages that are not wanted
+/test/**
+/docs/**

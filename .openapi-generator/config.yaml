@@ -1,0 +1,21 @@
+---
+generatorName: go
+
+gitHost: github.com
+gitUserId: bab3l
+gitRepoId: go-cert-herder
+
+packageName: certherder
+
+globalProperty:
+  apiDocs: false
+  modelDocs: false
+  apiTests: false
+  modelTests: false
+
+additionalProperties:
+  disallowAdditionalPropertiesIfNotPresent: "false"
+  generateInterfaces: "false"
+  packageVersion: "0.1.0"
+  enumClassPrefix: "true"
+  isGoSubmodule: "false"
