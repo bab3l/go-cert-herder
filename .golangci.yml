@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  enable:
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+  exclusions:
+    # The generator's code is not ours to change.
+    generated: strict
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
