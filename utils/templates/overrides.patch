@@ -1,0 +1,152 @@
+--- upstream/client.mustache
++++ utils/templates/client.mustache
+@@ -254,14 +254,26 @@
+ 	return string(jsonBuf), err
+ }
+ 
++// go-cert-herder: headers whose values debug output replaces with [REDACTED].
++var redactedHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Api-Key"}
++
++// redactCredentials returns a copy of h with the credential headers redacted.
++func redactCredentials(h http.Header) http.Header {
++	out := h.Clone()
++	for _, name := range redactedHeaders {
++		if len(out.Values(name)) > 0 {
++			out.Set(name, "[REDACTED]")
++		}
++	}
++	return out
++}
++
+ // callAPI do the request.
+ func (c *APIClient) callAPI(request *http.Request) (*http.Response, error) {
++	// go-cert-herder: debug output never has bodies, which hold keys, tokens and
++	// passwords, and has no credential headers.
+ 	if c.cfg.Debug {
+-		dump, err := httputil.DumpRequestOut(request, true)
+-		if err != nil {
+-			return nil, err
+-		}
+-		log.Printf("\n%s\n", string(dump))
++		log.Printf("> %s %s %v", request.Method, request.URL.Redacted(), redactCredentials(request.Header))
+ 	}
+ 
+ 	resp, err := c.cfg.HTTPClient.Do(request)
+@@ -270,11 +282,7 @@
+ 	}
+ 
+ 	if c.cfg.Debug {
+-		dump, err := httputil.DumpResponse(resp, true)
+-		if err != nil {
+-			return resp, err
+-		}
+-		log.Printf("\n%s\n", string(dump))
++		log.Printf("< %s %v", resp.Status, redactCredentials(resp.Header))
+ 	}
+ 	return resp, err
+ }
+@@ -707,7 +715,9 @@
+ 
+ // GenericOpenAPIError Provides access to the body, error and model on returned errors.
+ type GenericOpenAPIError struct {
+-	body  []byte
++	// go-cert-herder: the status of the response, 0 if there was none.
++	status int
++	body   []byte
+ 	error string
+ 	model interface{}
+ }
+@@ -717,6 +727,11 @@
+ 	return e.error
+ }
+ 
++// StatusCode returns the HTTP status of the response, or 0.
++func (e GenericOpenAPIError) StatusCode() int {
++	return e.status
++}
++
+ // Body returns the raw bytes of the response
+ func (e GenericOpenAPIError) Body() []byte {
+ 	return e.body
+@@ -732,6 +747,12 @@
+ 	str := ""
+ 	metaValue := reflect.ValueOf(v).Elem()
+ 
++	// go-cert-herder: errors have a code and a message.
++	if e, ok := v.(interface{ GetError() ErrorDetail }); ok {
++		detail := e.GetError()
++		str = fmt.Sprintf("%s: %s", detail.GetCode(), detail.GetMessage())
++	}
++
+ 	if metaValue.Kind() == reflect.Struct {
+ 		field := metaValue.FieldByName("Title")
+ 		if field != (reflect.Value{}) {
+--- upstream/api.mustache
++++ utils/templates/api.mustache
+@@ -383,8 +383,9 @@
+ {{/withCustomMiddlewareFunction}}
+ 	if localVarHTTPResponse.StatusCode >= 300 {
+ 		newErr := &GenericOpenAPIError{
+-			body:  localVarBody,
+-			error: localVarHTTPResponse.Status,
++			status: localVarHTTPResponse.StatusCode,
++			body:   localVarBody,
++			error:  localVarHTTPResponse.Status,
+ 		}
+ 		{{#responses}}
+ 		{{#dataType}}
+@@ -409,7 +410,8 @@
+ 			var v {{{dataType}}}
+ 			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
+ 			if err != nil {
+-				newErr.error = err.Error()
++				// go-cert-herder: keep the status, for example of a proxy's HTML page.
++				newErr.error = localVarHTTPResponse.Status + ": " + err.Error()
+ 				return {{#returnType}}localVarReturnValue, {{/returnType}}localVarHTTPResponse, newErr
+ 			}
+ 					newErr.error = formatErrorMessage(localVarHTTPResponse.Status, &v)
+@@ -431,8 +433,9 @@
+ 	err = a.client.decode(&localVarReturnValue, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
+ 	if err != nil {
+ 		newErr := &GenericOpenAPIError{
+-			body:  localVarBody,
+-			error: err.Error(),
++			status: localVarHTTPResponse.StatusCode,
++			body:   localVarBody,
++			error:  err.Error(),
+ 		}
+ 		return {{#returnType}}localVarReturnValue, {{/returnType}}localVarHTTPResponse, newErr
+ 	}
+--- upstream/model_simple.mustache
++++ utils/templates/model_simple.mustache
+@@ -406,13 +406,10 @@
+ 				defaultValueApplied = true
+ 			}
+ 		}
+-		if value, exists := allProperties[requiredProperty]; !exists || value == ""{
+ 		{{/useDefaultValuesForRequiredVars}}
+-		{{^useDefaultValuesForRequiredVars}}
+-		if _, exists := allProperties[requiredProperty]; !exists {
+-		{{/useDefaultValuesForRequiredVars}}
+-			return fmt.Errorf("no value given for required property %v", requiredProperty)
+-		}
++		// go-cert-herder: a required property that is missing is tolerated, so
++		// that other server versions still decode. The field keeps its zero value.
++		_ = requiredProperty
+ 	}
+ 
+ 	{{#useDefaultValuesForRequiredVars}}
+--- upstream/model_enum.mustache
++++ utils/templates/model_enum.mustache
+@@ -35,7 +35,10 @@
+ 		}
+ 	}
+ 
+-	return fmt.Errorf("%+v is not a valid {{classname}}", value)
++	// go-cert-herder: accept values this client does not know, which newer
++	// servers may send. IsValid() reports whether a value is a known one.
++	*v = enumTypeValue
++	return nil
+ }
+ 
+ // New{{{classname}}}FromValue returns a pointer to a valid {{{classname}}}
