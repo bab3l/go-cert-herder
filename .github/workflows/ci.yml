@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# One job, and only the newest run of a branch: Actions minutes cost money.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Test the generation inputs
+        run: |
+          pip install -r utils/requirements-dev.txt
+          python -m pytest -q utils
+      - name: Regenerate and compare
+        run: |
+          ./utils/generate_api.sh
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git diff --stat
+            echo "::error::Regenerating changed the committed files. Change a generation input, not generated files."
+            exit 1
+          fi
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -race ./...
+      - uses: golangci/golangci-lint-action@v10.0.0 # no floating v10 tag yet
+        with:
+          version: v2.16.0
