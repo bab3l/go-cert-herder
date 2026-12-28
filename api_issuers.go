@@ -1,7 +1,7 @@
 /*
 cert-herder HTTP API
 
-JSON API for certificates (`/api/v1`). All `/api/v1/_*` operations require an API key via `X-API-Key` or `Authorization: Bearer <key>`. What a key may do depends on its role:  - `admin`: everything, including reading private keys - `operator`: manage certificates, and read the configuration - `viewer`: read everything except private keys and API keys - `consumer`: read the certificates of one consumer, with their private keys  An operation outside the role gives 403. An object that belongs to someone else gives 404, as if it did not exist. Every error has the form of the `Error` schema.  **Compatibility.** `GET /api/v1/version` returns the server's version. Newer servers may add operations, optional parameters, response fields, error codes and enum values, so clients must accept ones that they do not know.  **Bodies.** Request bodies are limited to 1 MiB, and unknown fields are rejected. In answers, a field without a value is left out, not `null`. `PATCH` changes only the fields sent. Lists and `metadata` are replaced as a whole, and `config` field by field. To clear an optional field, send `null` for an ID, number or time, `\"\"` for text, and `[]` or `{}` for a list or `metadata`. `null` for text changes nothing.  **Lists.** Without `limit` and `cursor`, a list has everything. With either, it comes in pages: get the next one from the `Link` header with `rel=\"next\"`, until there is none. Objects that are created or deleted meanwhile never make a page repeat or skip others. Filters match exactly, and combine with paging.  **Repeating a request.** Send an `Idempotency-Key` with a `POST` that creates something, to repeat it safely if the answer was lost. For 24 hours, the same request with the same key from the same API key gets the first answer again, with `Idempotency-Replayed: true`. A key that was used for another request gives 422 `idempotency_mismatch`, and 409 `in_progress` while the first request is still running. A request that failed without changing anything is not remembered, so the key can be used again.  Operational endpoints (`/health`, `/metrics`, `/crl/…`, ACME http-01 challenge) are unauthenticated.
+JSON API of cert-herder.
 
 API version: 1.0.0
 */
@@ -34,7 +34,7 @@ func (r ApiCreateIssuerRequest) IssuerInput(issuerInput IssuerInput) ApiCreateIs
 	return r
 }
 
-// Makes it safe to repeat the request; see the description of the API. Use a new random value, such as a UUID, for each object to create. Servers before 0.3.0 ignore it.
+// Makes it safe to repeat the request; see the description of the API. Use a new random value, such as a UUID, for each object to create. The repeated request must have the same path, query and body, byte for byte. Servers before 0.3.0 ignore the header.
 func (r ApiCreateIssuerRequest) IdempotencyKey(idempotencyKey string) ApiCreateIssuerRequest {
 	r.idempotencyKey = &idempotencyKey
 	return r

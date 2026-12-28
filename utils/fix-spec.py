@@ -5,6 +5,7 @@ Reads openapi/openapi.yaml and writes api/openapi.yaml. The changes only shape
 the Go API; what goes over the wire stays as the server describes it:
 
 - Only /api/v1 and /health are kept.
+- The description is shortened: the generator copies it into every file.
 - Inline objects and enums get a name from HOIST, so that generated type names do
   not move. One without an entry is an error, and so are allOf, anyOf and oneOf,
   which the server's document does not use.
@@ -100,6 +101,10 @@ def _operations(spec):
         for method in METHODS:
             if method in item:
                 yield path, method, item[method]
+
+
+def shorten_description(spec):
+    spec["info"]["description"] = "JSON API of cert-herder."
 
 
 def select_paths(spec):
@@ -217,6 +222,7 @@ def rename(spec):
 def fix(spec):
     """Returns the fixed document; spec is not changed."""
     spec = copy.deepcopy(spec)
+    shorten_description(spec)
     select_paths(spec)
     retag(spec)
     hoist(spec)
