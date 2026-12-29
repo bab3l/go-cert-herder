@@ -117,4 +117,4 @@ the fields themselves are of course readable.
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the
-[Mozilla Public License 2.0](LICENSE.MPL2).
+[Mozilla Public License 2.0](LICENSE).
