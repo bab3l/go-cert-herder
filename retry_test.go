@@ -164,7 +164,7 @@ func TestWaitForJobFails(t *testing.T) {
 			t.Error(done, err)
 		}
 
-		c, _ = scripted(t, step{status: 404, body: `{}`})
+		c, _ = scripted(t, step{status: 404, body: `{"error":{"code":"not_found","message":"no such job"}}`})
 		if done, err := c.WaitForJob(t.Context(), "j"); done != nil || !IsNotFound(err) {
 			t.Error(done, err)
 		}

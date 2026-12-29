@@ -329,3 +329,18 @@ func TestBinaryBodiesAreStrings(t *testing.T) {
 		t.Errorf("got %q, %v", got, err)
 	}
 }
+
+func TestNotFoundOnlyFromCertHerder(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "<html>404 page not found</html>")
+	})
+	_, _, err := c.ConsumersAPI.GetConsumer(t.Context(), "id").Execute()
+	if StatusCode(err) != http.StatusNotFound || IsNotFound(err) {
+		t.Errorf("a proxy's 404: status %d, not found %v", StatusCode(err), IsNotFound(err))
+	}
+	if _, err := c.CheckServer(t.Context()); !errors.Is(err, ErrUnsupportedServer) {
+		t.Errorf("CheckServer: %v", err)
+	}
+}

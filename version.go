@@ -16,7 +16,7 @@ const apiMajor = "1"
 var ErrUnsupportedServer = errors.New("certherder: unsupported server")
 
 // ServerVersion returns the server's version. Servers before 0.3.0 do not have
-// it: [IsNotFound] is true for their error.
+// it: the [StatusCode] of their error is 404.
 func (c *Client) ServerVersion(ctx context.Context) (*ServerVersion, error) {
 	version, _, err := c.OperationalAPI.GetServerVersion(ctx).Execute()
 	return version, err

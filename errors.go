@@ -38,9 +38,11 @@ func ErrorCode(err error) APIErrorCode {
 	return body.Error.Code
 }
 
-// IsNotFound reports that the object does not exist, or is not visible to the key.
+// IsNotFound reports that cert-herder says the object does not exist, or is not
+// visible to the key. A 404 of something else, such as a proxy, says nothing
+// about the object, so it does not count.
 func IsNotFound(err error) bool {
-	return StatusCode(err) == http.StatusNotFound
+	return StatusCode(err) == http.StatusNotFound && ErrorCode(err) == APIERRORCODE_NOT_FOUND
 }
 
 // IsConflict reports a 409. [ErrorCode] says why: "exists", "in_use",
