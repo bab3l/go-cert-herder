@@ -2,6 +2,8 @@
 
 Go client for the [cert-herder](https://github.com/bab3l/cert-herder) API.
 
+**Status:** public since 2026-12-30 and before 1.0.
+
 ```sh
 go get github.com/bab3l/go-cert-herder
 ```
@@ -57,9 +59,20 @@ func main() {
 }
 ```
 
+## Support and compatibility
+
+| Library | cert-herder |
+| --- | --- |
+| 0.1 | 0.3 and 0.4; 0.1 and 0.2 with less, see below |
+
+There is one maintainer. Only the latest release gets fixes. Report problems as
+[issues](https://github.com/bab3l/go-cert-herder/issues/new/choose), and
+vulnerabilities [privately](SECURITY.md).
+
 ## Server versions
 
-The client is made from the API of cert-herder 0.3.0 and works with 0.1.0 and
+The client is made from the API of cert-herder 0.3.0. It works with 0.4, which
+keeps that API, and with 0.1.0 and
 0.2.0, which do not have what 0.3.0 added: they answer a list with everything,
 ignore its filters and the `Idempotency-Key`, and have no
 `GET /api/v1/version`. `client.CheckServer(ctx)` tells them apart and returns
