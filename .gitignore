@@ -1,3 +1,11 @@
 __pycache__/
 .pytest_cache/
 .venv/
+
+# Secrets: never commit. Test fixtures are added with `git add -f` after review.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
